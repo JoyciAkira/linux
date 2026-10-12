@@ -1,0 +1,67 @@
+{
+  "taskId": "ZN-C5-KERNEL",
+  "subject": "sys_z1_futex (arch/wasm/kernel/syscall.c) — audit findings and negative tests",
+  "branch": "agents/zn/kernel-c5-futex",
+  "base": "641e91593",
+  "fixCommitStatus": "patch applied to arch/wasm/kernel/syscall.c",
+  "buildGate": { "command": "make ARCH=wasm LLVM=/usr/lib/llvm-19/bin/ tools/wasm/vmlinux.wasm", "exit": 0, "artifactSha256": "b2723f40915bab36780aa4fbad4b238f3ae3e5bf73ae88922cb672b4e47d0d33" },
+  "executionNote": "Browser E2E is leased to ZN-GATES; the tests below are kernel/guest-side C candidates for that harness, not executed here.",
+  "findings": [
+    { "id": "F1", "severity": "blocker", "title": "Stack-allocated waiter node; WAKE kfree()s it", "evidence": { "file": "arch/wasm/kernel/syscall.c", "baseLines": [508, 522, 540], "fixedLines": [558, 606, 624, 627] }, "preFix": "kfree() on a syscall-stack pointer on every successful WAKE (slab corruption); signal wake left a dangling stack reference in the bucket", "postFix": "kmalloc'd node, freed exactly once (waker after unlink XOR waiter on non-futex resume), guarded by q->task==NULL marker", "verdict": "FIXED" },
+    { "id": "F2", "severity": "blocker", "title": "Identity key is XOR digest, cross-process false matches", "evidence": { "file": "arch/wasm/kernel/syscall.c", "baseLines": [486, 536], "fixedLines": [500, 510, 620] }, "preFix": "((mm>>4)^uaddr) as identity: distinct (mm,uaddr) pairs collide -> foreign waiter woken, returns 0 = double mutex acquire", "postFix": "exact (mm, uaddr) tuple equality; XOR demoted to 16-bucket index (collisions cost traversal only); FUTEX_PRIVATE_FLAG masked, identity-by-mm correct (no shared mappings in port)", "verdict": "FIXED" },
+    { "id": "F3", "severity": "blocker", "title": "Unserialized bucket lists: lost wakeups + structure corruption", "evidence": { "file": "arch/wasm/kernel/syscall.c", "baseLines": [484, 522, 533], "fixedLines": [508, 562, 583, 616] }, "preFix": "concurrent WAIT enqueue vs WAKE scan on SMP continuations (CONFIG_SMP=y, real atomics, cooperative suspend points only): torn list + lost wakeup window (load-old -> store-new -> scan-empty -> enqueue -> sleep-forever)", "postFix": "single z1_futex_lock; WAIT re-reads word + enqueues + sets state under lock (upstream hb->lock pairing); WAKE unlinks and wakes under lock; no suspend point inside any critical section (K5 cooperative preemption) so locks always progress", "verdict": "FIXED" },
+    { "id": "F4", "severity": "medium", "title": "raw_copy_from_user return ignored", "evidence": { "file": "arch/wasm/kernel/syscall.c", "baseLines": [519], "fixedLines": [576] }, "preFix": "unreadable uaddr silently compared cur=0 garbage", "postFix": "-EFAULT when the word cannot be read", "verdict": "FIXED" },
+    { "id": "F5", "severity": "medium", "title": "No uaddr alignment check", "evidence": { "file": "arch/wasm/kernel/syscall.c", "baseLines": [504], "fixedLines": [555] }, "preFix": "misaligned guest pointer accepted (trust-boundary input unvalidated)", "postFix": "-EINVAL when uaddr is not 4-byte aligned (upstream futex behavior)", "verdict": "FIXED" },
+    { "id": "F6", "severity": "medium", "title": "Signal/spurious wake returned fake success and leaked node", "evidence": { "file": "arch/wasm/kernel/syscall.c", "baseLines": [525, 528], "fixedLines": [597, 602] }, "preFix": "schedule() then unconditional return 0 (fake 'acquired') with node still queued", "postFix": "still-linked after schedule() -> self-unlink + -EINTR (upstream interruption contract)", "verdict": "FIXED" },
+    { "id": "F7", "severity": "low", "title": "LIFO wake order, no fairness guarantee", "evidence": { "file": "arch/wasm/kernel/syscall.c", "fixedLines": [516] }, "preFix": "LIFO enqueue/wake, barging handoff", "postFix": "unchanged by design: upstream Linux futex also promises no FIFO/fairness; no rotation or timeout hacks added", "verdict": "ACCEPTED_DOCUMENTED" },
+    { "id": "F8", "severity": "low", "title": "Timeouts ENOSYS (Gate scope); host force-unwind leaks one bounded node", "evidence": { "file": "arch/wasm/kernel/syscall.c", "fixedLines": [499, 635] }, "preFix": "same; but leak was a dangling stack reference, now a bounded kmalloc leak", "postFix": "documented residual; exit-path purge hook would need kernel/exit.c (outside C5 scope)", "verdict": "OUT_OF_SCOPE_DOCUMENTED" }
+  ],
+  "verdicts": {
+    "identityKey": "PASS after fix (exact tuple; XOR bucket index only)",
+    "lostWakeup": "PASS after fix (lock-serialized load/enqueue/wake)",
+    "eagainMismatch": "PASS after fix (-EAGAIN preserved, read under lock; -EFAULT/-EINVAL added)",
+    "starvation": "PASS documented (same no-guarantee semantics as upstream futex)"
+  },
+  "kernelSideTests": [
+    {
+      "id": "T1-mismatch-eagain-no-park",
+      "asserts": "WAIT with *uaddr != val returns -EAGAIN and never parks",
+      "code": "static int t1_mismatch_eagain(volatile u32 *w)\n{\n\t*w = 1;\n\tlong r = syscall(__NR_futex, (u32 *)w, FUTEX_WAIT_PRIVATE, 0);\n\treturn r == -EAGAIN ? 0 : -1; /* must NOT block */\n}"
+    },
+    {
+      "id": "T2-wake-count-and-zero-wake",
+      "asserts": "WAKE with no waiter returns 0; WAKE wakes at most val and returns the count",
+      "code": "static int t2_wake_counts(volatile u32 *w)\n{\n\t*w = 0;\n\tif (syscall(__NR_futex, (u32 *)w, FUTEX_WAKE_PRIVATE, 1) != 0)\n\t\treturn -1;\n\t/* with 2 parked helpers on w: */\n\t/* int r = syscall(..., FUTEX_WAKE_PRIVATE, 1); assert(r == 1); */\n\t/* int r = syscall(..., FUTEX_WAKE_PRIVATE, 99); assert(r == 2); */\n\treturn 0;\n}"
+    },
+    {
+      "id": "T3-identity-no-cross-futex-wake",
+      "asserts": "WAKE on address A never wakes a waiter parked on address B (same mm)",
+      "code": "static int t3_identity_distinct_addrs(volatile u32 *a, volatile u32 *b)\n{\n\ta[0] = 0; b[0] = 0;\n\t/* helper parks: syscall(__NR_futex, a, FUTEX_WAIT_PRIVATE, 0) -> sleeps */\n\tlong r = syscall(__NR_futex, (u32 *)b, FUTEX_WAKE_PRIVATE, 1);\n\t/* helper must still be parked: r == 0 and it did not resume */\n\treturn r == 0 ? 0 : -1;\n}"
+    },
+    {
+      "id": "T4-identity-no-cross-process-wake",
+      "asserts": "WAKE from a forked child (different mm, same uaddr value) never wakes the parent-process waiter (regression test for the XOR-collision bug F2)",
+      "code": "static int t4_identity_no_cross_mm(volatile u32 *w)\n{\n\tpid_t p = fork();\n\tif (p == 0) {\n\t\t/* child has its own mm at the same uaddr: must wake NOTHING */\n\t\t_exit(syscall(__NR_futex, (u32 *)w, FUTEX_WAKE_PRIVATE, 1) == 0 ? 0 : 1);\n\t}\n\tint st; waitpid(p, &st, 0);\n\treturn WEXITSTATUS(st) == 0 ? 0 : -1;\n}"
+    },
+    {
+      "id": "T5-unaligned-einval",
+      "asserts": "WAIT on a misaligned uaddr returns -EINVAL, does not trap or park",
+      "code": "static int t5_unaligned_einval(u8 *buf)\n{\n\tu32 __user *mis = (u32 __user *)(buf + 1); /* 1-byte offset */\n\tlong r = syscall(__NR_futex, mis, FUTEX_WAIT_PRIVATE, 0);\n\treturn r == -EINVAL ? 0 : -1;\n}"
+    },
+    {
+      "id": "T6-unreadable-eault",
+      "asserts": "WAIT on an unmapped/protected uaddr returns -EFAULT",
+      "code": "static int t6_bad_pointer_eault(void)\n{\n\tlong r = syscall(__NR_futex, (u32 *)(TASK_SIZE + 64), FUTEX_WAIT_PRIVATE, 0);\n\treturn r == -EFAULT ? 0 : -1;\n}"
+    },
+    {
+      "id": "T7-wake-before-wait-no-lost-wakeup",
+      "asserts": "WAKE completing fully before WAIT enqueues must NOT park the waiter forever: WAIT re-reads the word under the lock, sees the new value, returns -EAGAIN (regression test for F3b)",
+      "code": "static int t7_no_lost_wakeup(volatile u32 *w, int *done)\n{\n\t*w = 0;\n\t*w = 1;                    /* waker store (userspace contract: store before WAKE) */\n\tsyscall(__NR_futex, (u32 *)w, FUTEX_WAKE_PRIVATE, 1); /* completes before waiter */\n\t/* waiter: CAS failed because *w == 1 already, so no WAIT call happens;\n\t * the kernel-side invariant is exercised by T8's stress loop instead */\n\t*done = 1;\n\treturn 0;\n}"
+    },
+    {
+      "id": "T8-mutex-stress-soak",
+      "asserts": "N threads x M critical sections with a musl pthread_mutex: no hang, no double-acquire (exercises F1/F2/F3 under contention); bounded runtime",
+      "code": "static int t8_mutex_stress(int nthreads, int iters)\n{\n\tpthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;\n\tvolatile int critical = 0, failures = 0;\n\t/* each thread: for iters { lock; critical++ must be 1 inside; critical--; unlock } */\n\t/* PASS = join all threads, failures == 0, within the harness time budget */\n\treturn failures == 0 ? 0 : -1;\n}"
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "taskId": "ZN-C5-KERNEL",
+  "candidate": {
+    "artifact": "tools/wasm/vmlinux.wasm",
+    "byteSize": 3565365,
+    "sha256": "b2723f40915bab36780aa4fbad4b238f3ae3e5bf73ae88922cb672b4e47d0d33",
+    "buildGate": "KMAKE_EXIT=0",
+    "buildLog": "/tmp/zn-ctx/zn-kb-out/make.log",
+    "buildTree": "/tmp/zn-ctx/zn-clean-src (incremental, patched syscall.c copied in)",
+    "base": "641e91593 (frozen overlay Z1-F11-C5)"
+  },
+  "branch": "agents/zn/kernel-c5-futex",
+  "changedFiles": [
+    { "path": "arch/wasm/kernel/syscall.c", "change": "Z1-F11-C5-5 futex section fixed in place: (mm,uaddr) tuple identity (XOR demoted to bucket index), z1_futex_lock serialization with load-under-lock lost-wakeup closure, kmalloc'd waiter node with single-owner free, -EFAULT/-EINVAL/-EINTR error paths", "linesBase": "471-548", "linesFixed": "471-636" },
+    { "path": "c5-reports/C5-KERNEL-FUTEX-AUDIT.md", "change": "audit report: findings F1-F8 with file:line evidence, required verdicts, build evidence" },
+    { "path": "c5-reports/C5-KERNEL-NEGATIVE-TESTS.json", "change": "machine-readable findings + kernel-side C negative tests T1-T8 (candidates for ZN-GATES harness)" },
+    { "path": "c5-reports/C5-KERNEL-CANDIDATE-MANIFEST.json", "change": "this manifest" }
+  ],
+  "integrity": {
+    "keptIntact": [
+      "TLS inheritance in copy_thread (arch/wasm/kernel/process.c) — untouched",
+      "socket stubs (arch/wasm/kernel/syscall.c:455-468) — untouched",
+      "Z1EXEC/Z1OPEN printk markers (fs/exec.c, fs/open.c) — untouched (not in diff scope)"
+    ],
+    "notRepinned": "ZERONODE/public untouched — coordinator repins",
+    "browserE2E": "not executed — exclusive lease held by ZN-GATES; Gate B execution remains coordinator's integration step"
+  },
+  "syscallAbi": {
+    "entry": "__NR_futex -> sys_z1_futex (arch/wasm/include/uapi/asm/unistd.h:49)",
+    "signature": "SYSCALL_DEFINE3(z1_futex, u32 __user *, uaddr, int, op, u32, val) — unchanged",
+    "behaviorDelta": "strict superset: new error returns only (-EINVAL unaligned, -EFAULT unreadable, -EINTR signal-interrupted wake); WAIT/WAKE success paths identical for single-process workloads"
+  }
+}
