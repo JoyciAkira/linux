@@ -29,8 +29,11 @@ struct task_struct *__switch_to(struct task_struct *from,
 
 	// give the current cpu to the new task
 	other = atomic_cmpxchg(&to_info->running_cpu, -1, cpu);
+	if (unlikely(other != -1)) {
+		pr_emerg("K5-SCHED: double-claim in __switch_to: from=%s(%d) to=%s(%d) cpu=%d to->running_cpu=%d\n",
+			 from->comm, from->pid, to->comm, to->pid, cpu, other);
+	}
 	BUG_ON(other != -1); // new process should not have had a cpu
-
 	// this is set to true in do_task_dead:
 	if (wasm_get_thread_done()) {
 		/* Terminal handoff (K5): the dying task never returns. The host
@@ -52,9 +55,21 @@ struct task_struct *__switch_to(struct task_struct *from,
 	// resumes exactly `to`. On resume, kwa_context_suspend rebinds every
 	// mutable execution global (sp, current_cpu, current_task, thread_done)
 	// from C stack locals before we touch any scheduler state.
-	kwa_context_suspend(&ctx, KWA_YIELD_SWITCH, 0, kwa_task_token(to));
+	for (;;) {
+		kwa_context_suspend(&ctx, KWA_YIELD_SWITCH, 0, kwa_task_token(to));
 
-	cpu = atomic_read(&from_info->running_cpu);
+		cpu = atomic_read(&from_info->running_cpu);
+		if (likely(cpu >= 0))
+			break;
+
+		/* Spurious continuation resume defense (Z1-F11-C5): if the host
+		 * wakes this context-switch continuation without a scheduler handoff
+		 * (e.g. broadcast IRQ wake in the JS event loop), we have not been
+		 * given a CPU yet. Re-park immediately under KWA_YIELD_SWITCH until
+		 * the scheduler legitimately switches to this task. */
+		pr_warn_ratelimited("K5: spurious switch resume for task %s(%d); re-parking\n",
+				    from->comm, from->pid);
+	}
 	BUG_ON(cpu < 0); // we should be given a new cpu
 	set_current_cpu(cpu);
 	prev = get_current_task_on(cpu); // BEFORE republishing current_tasks[]
