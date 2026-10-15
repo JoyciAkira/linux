@@ -32,7 +32,7 @@ static int copy_args(struct linux_binprm *bprm)
 	struct wasm_process_args *args;
 	int stop = bprm->p >> PAGE_SHIFT;
 	int len = ((bprm->argc + bprm->envc + 2) * sizeof(char *)) +
-		  (PAGE_SIZE * (MAX_ARG_PAGES - stop)) + (bprm->p & ~PAGE_MASK);
+		  (PAGE_SIZE * (MAX_ARG_PAGES - stop)) - (bprm->p & ~PAGE_MASK);
 	char *data;
 	int ret;
 
