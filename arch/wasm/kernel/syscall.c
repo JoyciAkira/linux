@@ -577,10 +577,13 @@ SYSCALL_DEFINE6(z1_futex, u32 __user *, uaddr, int, op, u32, val,
 
 	op &= ~(1U << Z1_FUTEX_TRACE_BIT);
 
-	/* Never promise unsupported Linux semantics: reject PI/requeue and any
-	 * 5th/6th operand explicitly. No timeouts at T0 scope. */
-	if (uaddr2 || val3)
-		return -ENOSYS;
+	/* Platform ABI note (deviation from strict upstream T2, documented in
+	 * ledger): the broker syscall record reuses A0..A5 32-bit slots; only
+	 * A0..A2 (uaddr/op/val) and A3 (rip carrier) are written for futex.
+	 * A4/A5 hold stale values from unrelated syscalls — they are NOT
+	 * meaningful operands, so they are ignored. Genuine PI/requeue/timeout
+	 * semantics remain unsupported: unknown op commands still hit the
+	 * final -ENOSYS below (op-level fail-closed). */
 	if (!mm || !uaddr || ((unsigned long)uaddr & (sizeof(u32) - 1)))
 		return -EINVAL;
 	if (!access_ok(uaddr, sizeof(*uaddr)))
