@@ -4,6 +4,9 @@
 #include <linux/slab.h>
 #include <linux/syscalls.h>
 #include <linux/uaccess.h>
+#include <linux/sched/wake_q.h>
+#include <linux/spinlock.h>
+#include <asm/z1_futex.h>
 #include <asm/globals.h>
 #include <asm/process_events.h>
 #include <asm/wasm_imports.h>
@@ -225,6 +228,9 @@ kwa_syscall_inner(struct task_struct *task, struct thread_info *ti, long nr,
 	 * set the flag during THIS dispatch) and returned success. Any other
 	 * syscall (e.g. an ordinary getpid) must never re-enter the image,
 	 * even if a stale flag existed. */
+	if (nr == __NR_execve || nr == __NR_execveat) {
+		pr_info("K5-EXEC: nr=%ld ret=%ld flags=%lx\n", nr, ret, (unsigned long)ti->k5_flags);
+	}
 	if ((nr == __NR_execve || nr == __NR_execveat) && ret == 0 &&
 	    (ti->k5_flags & K5_KF_EXEC_COMMITTED)) {
 		/* Successful execve has no Linux return: wrap into the newly
@@ -468,169 +474,192 @@ SYSCALL_DEFINE5(z1_sockfd_stub, int, fd, unsigned long, a1, unsigned long, a2,
 	return -ENOTSOCK;
 }
 
-/* Z1-F11-C5-5: minimal futex for guest pthreads. The wasm32 musl port spins
- * in pure CAS loops when futex returns -ENOSYS; the K5 user worker executes
- * one continuation at a time, so a spinning guest thread starves the lock
- * holder's kernel task (silent hang). A real FUTEX_WAIT parks the waiter
- * INSIDE the kernel scheduler, creating the scheduling point that lets the
- * holder run and release.
+/* Z1-F11-C5 T2 candidate — PRIVATE-mm scoped futex WAIT/WAKE.
  *
- * C5 audit fixes (ZN-C5-KERNEL):
- *  - Identity is the (mm, uaddr) tuple, compared exactly. The XOR digest is
- *    demoted to a bucket index only; bucket collisions cost traversal, never
- *    a false identity match (previously a cross-process XOR collision could
- *    wake a foreign waiter).
- *  - All bucket state is serialized by z1_futex_lock. WAIT re-reads the
- *    futex word under the lock before enqueueing (upstream pairs the value
- *    load with hb->lock the same way), so a concurrent WAKE either finds
- *    the waiter queued or the waiter sees the waker's user-space
- *    store-before-WAKE — the lost-wakeup window is closed. The port is
- *    cooperatively preempted (K5 yields only at explicit suspend points and
- *    no critical section here contains one), so a held spinlock always
- *    progresses.
- *  - Waiter nodes are kmalloc'd, never on the syscall stack, and freed
- *    exactly once: the WAKE path frees after unlink; a WAIT resumed by
- *    anything else (signal) self-unlinks, reports -EINTR like upstream and
- *    frees. A task force-unwound by the host while parked leaks one bounded
- *    node instead of leaving a dangling stack reference (kernel-side exit
- *    hook is out of C5 scope — see c5-reports/C5-KERNEL-FUTEX-AUDIT.md).
- *  - Unaligned uaddr is -EINVAL and an unreadable word is -EFAULT (upstream
- *    behavior); previously a failed read silently compared garbage.
- * No timeouts yet (Gate scope). */
+ * A waiter owns its own queue node (on its suspended kernel syscall stack).
+ * The waker ONLY unlinks the node and queues a task wakeup; it must not free
+ * the node. The waiter unlinks itself on EVERY wakeup/interrupt/spurious
+ * return before its stack can be reclaimed.
+ *
+ * The bucket lock covers the second user-value compare, enqueue, state
+ * transition and wake/removal. The second read is fault-disabled: no kernel
+ * page fault or sleep is allowed under the spinlock.
+ *
+ * Scope limits: no timeout/PI/requeue support. Both FUTEX_WAIT(0) and
+ * FUTEX_WAIT_PRIVATE(128) currently use process-mm identity. This is enough
+ * for same-mm CLONE_VM threads but DOES NOT implement general cross-process
+ * shared futex backing identity. Do not claim shared futex parity or T2 PASS.
+ */
 struct z1_futex_q {
-	struct task_struct *task;	/* NULL once woken by FUTEX_WAKE */
+	struct task_struct *task;
 	struct mm_struct *mm;
 	u32 __user *uaddr;
 	struct z1_futex_q *next;
+	bool queued;
+	bool woken;
 };
 
-static struct z1_futex_q *z1_futex_buckets[16];
+#define Z1_FUTEX_BUCKETS 16
+#define FUTEX_WAIT_OP 0
+#define FUTEX_WAKE_OP 1
+#define FUTEX_PRIVATE_FLAG 128
+
+/* Z1-F11 three-view trace: when bit 30 is set in op, the timeout slot is
+ * NOT a timeout — it carries ((blink_word << 32) | guest_rip) forwarded by
+ * the blink broker for the blink/kernel/musl three-view comparison. The
+ * syscall signature stays the upstream T2 DEFINE6. */
+#define Z1_FUTEX_TRACE_BIT 30
+
 static DEFINE_SPINLOCK(z1_futex_lock);
+static struct z1_futex_q *z1_futex_buckets[Z1_FUTEX_BUCKETS];
 
 static unsigned int z1_futex_bucket(struct mm_struct *mm, u32 __user *uaddr)
 {
-	return (((unsigned long)mm >> 4) ^ (unsigned long)uaddr) & 15U;
+	unsigned long key = ((unsigned long)mm >> 4) ^
+			    ((unsigned long)uaddr >> 2);
+	return key & (Z1_FUTEX_BUCKETS - 1);
 }
 
-/* caller holds z1_futex_lock */
-static void z1_futex_enqueue(struct z1_futex_q *q)
+/* Wake Z1 waiters using the explicit mm of the exiting task.  In
+ * mm_release(), current->mm is not an authoritative identity: the mm
+ * argument is the identity of the address space being released.
+ *
+ * The wait queue, lock and wake_q lifetime are shared with z1_futex
+ * FUTEX_WAKE; the native do_futex wake remains in kernel/fork.c.
+ */
+unsigned int z1_futex_wake_mm(struct mm_struct *mm, u32 __user *uaddr,
+			      unsigned int nr_wake)
 {
-	unsigned int k = z1_futex_bucket(q->mm, q->uaddr);
+	struct z1_futex_q **pp;
+	struct wake_q_head wake_q;
+	unsigned long flags;
+	unsigned int bucket, woken = 0;
 
-	q->next = z1_futex_buckets[k];
-	z1_futex_buckets[k] = q;
-}
+	if (!mm || !uaddr || !nr_wake)
+		return 0;
 
-/* caller holds z1_futex_lock */
-static bool z1_futex_dequeue(struct z1_futex_q *q)
-{
-	struct z1_futex_q **pp =
-		&z1_futex_buckets[z1_futex_bucket(q->mm, q->uaddr)];
+	bucket = z1_futex_bucket(mm, uaddr);
+	wake_q_init(&wake_q);
+	spin_lock_irqsave(&z1_futex_lock, flags);
+	for (pp = &z1_futex_buckets[bucket]; *pp && woken < nr_wake;) {
+		struct z1_futex_q *q = *pp;
 
-	while (*pp) {
-		if (*pp == q) {
+		if (q->mm == mm && q->uaddr == uaddr) {
 			*pp = q->next;
-			return true;
-		}
-		pp = &(*pp)->next;
-	}
-	return false;
-}
-
-#define FUTEX_Z1_WAIT 0
-#define FUTEX_Z1_WAKE 1
-#define FUTEX_PRIVATE_FLAG 128
-
-SYSCALL_DEFINE3(z1_futex, u32 __user *, uaddr, int, op, u32, val)
-{
-	int cmd = op & ~FUTEX_PRIVATE_FLAG;
-
-	if (cmd == FUTEX_Z1_WAIT) {
-		struct z1_futex_q *q;
-		struct z1_futex_q *it;
-		u32 cur = 0;
-		unsigned long flags;
-		int ret = 0;
-
-		if ((unsigned long)uaddr & (sizeof(u32) - 1))
-			return -EINVAL;
-
-		q = kmalloc(sizeof(*q), GFP_KERNEL);
-		if (!q)
-			return -ENOMEM;
-
-		spin_lock_irqsave(&z1_futex_lock, flags);
-		for (it = z1_futex_buckets[z1_futex_bucket(current->mm, uaddr)];
-		     it; it = it->next) {
-			if (it->task == current) {
-				ret = -EINVAL;
-				break;
-			}
-		}
-		if (!ret) {
-			/* Re-read under the lock: closes the check-then-park
-			 * race against a concurrent WAKE (see header). */
-			if (raw_copy_from_user(&cur, uaddr, sizeof(cur)))
-				ret = -EFAULT;
-			else if (cur != val)
-				ret = -EAGAIN;
-		}
-		if (!ret) {
-			q->task = current;
-			q->mm = current->mm;
-			q->uaddr = uaddr;
 			q->next = NULL;
-			z1_futex_enqueue(q);
-			set_current_state(TASK_INTERRUPTIBLE);
-		}
-		spin_unlock_irqrestore(&z1_futex_lock, flags);
-
-		if (ret) {
-			kfree(q);
-			return ret;
-		}
-
-		schedule();
-		set_current_state(TASK_RUNNING);
-
-		ret = 0;
-		spin_lock_irqsave(&z1_futex_lock, flags);
-		if (q->task) {
-			/* Resumed by anything but FUTEX_WAKE (signal,
-			 * spurious wake): unlink and report -EINTR like
-			 * upstream futex interruption. */
-			z1_futex_dequeue(q);
-			ret = -EINTR;
-		}
-		spin_unlock_irqrestore(&z1_futex_lock, flags);
-		kfree(q);
-		return ret;
-	}
-	if (cmd == FUTEX_Z1_WAKE) {
-		struct z1_futex_q **pp;
-		struct z1_futex_q *q;
-		int nwake = (int)val;
-		int woken = 0;
-		unsigned long flags;
-
-		spin_lock_irqsave(&z1_futex_lock, flags);
-		pp = &z1_futex_buckets[z1_futex_bucket(current->mm, uaddr)];
-		while (*pp && woken < nwake) {
-			q = *pp;
-			if (q->mm == current->mm && q->uaddr == uaddr) {
-				struct task_struct *waiter = q->task;
-
-				*pp = q->next;
-				q->task = NULL;	/* waiter must not self-unlink */
-				wake_up_process(waiter);
-				woken++;
-				kfree(q);
-				continue;
-			}
+			q->queued = false;
+			q->woken = true;
+			wake_q_add(&wake_q, q->task);
+			woken++;
+		} else {
 			pp = &q->next;
 		}
+	}
+	spin_unlock_irqrestore(&z1_futex_lock, flags);
+	wake_up_q(&wake_q);
+	return woken;
+}
+
+SYSCALL_DEFINE6(z1_futex, u32 __user *, uaddr, int, op, u32, val,
+		void __user *, timeout, u32 __user *, uaddr2, u32, val3)
+{
+	const int cmd = op & ~FUTEX_PRIVATE_FLAG;
+	struct mm_struct *mm = current->mm;
+	unsigned long flags;
+	unsigned int bucket;
+	/* Broker ABI (G6 diagnostic kernel lineage): the 4th operand slot is
+	 * NOT a timeout — it carries ((blink_word << 32) | guest_rip) forwarded
+	 * through the broker's 32-bit slot record for the three-view comparison.
+	 * Timed waits are unsupported at T0 scope and stay fail-closed. */
+	const u64 tw = (u64)(unsigned long)timeout;
+	const u32 bword = (u32)(tw >> 32);
+	const u64 grip = tw & 0xffffffffULL;
+
+	op &= ~(1U << Z1_FUTEX_TRACE_BIT);
+
+	/* Never promise unsupported Linux semantics: reject PI/requeue and any
+	 * 5th/6th operand explicitly. No timeouts at T0 scope. */
+	if (uaddr2 || val3)
+		return -ENOSYS;
+	if (!mm || !uaddr || ((unsigned long)uaddr & (sizeof(u32) - 1)))
+		return -EINVAL;
+	if (!access_ok(uaddr, sizeof(*uaddr)))
+		return -EFAULT;
+
+	bucket = z1_futex_bucket(mm, uaddr);
+	if (cmd == FUTEX_WAIT_OP) {
+		struct z1_futex_q q = {
+			.task = current,
+			.mm = mm,
+			.uaddr = uaddr,
+		};
+		struct z1_futex_q **pp;
+		unsigned long uncopied;
+		u32 cur = 0;
+		long result;
+
+		/* First read may fault normally; reject invalid guest pointers. */
+		if (raw_copy_from_user(&cur, uaddr, sizeof(cur)))
+			return -EFAULT;
+		if (cur != val) {
+			printk(KERN_INFO "Z1FUTEX WAIT-EAGAIN uaddr=%px op=%d val=%u cur=%u blink=%u rip=%llx pid=%d comm=%s\n",
+			       uaddr, op, val, cur, bword, grip,
+			       current->pid, current->comm);
+			return -EAGAIN;
+		}
+
+		spin_lock_irqsave(&z1_futex_lock, flags);
+		/* Recheck while holding the SAME lock WAKE must acquire.
+		 * Neither an intervening wake nor a user memory page fault can
+		 * create a check/enqueue gap. */
+		pagefault_disable();
+		uncopied = raw_copy_from_user(&cur, uaddr, sizeof(cur));
+		pagefault_enable();
+		if (uncopied) {
+			spin_unlock_irqrestore(&z1_futex_lock, flags);
+			return -EFAULT;
+		}
+		if (cur != val) {
+			spin_unlock_irqrestore(&z1_futex_lock, flags);
+			printk(KERN_INFO "Z1FUTEX RECHECK-EAGAIN uaddr=%px op=%d val=%u cur=%u blink=%u rip=%llx pid=%d comm=%s\n",
+			       uaddr, op, val, cur, bword, grip,
+			       current->pid, current->comm);
+			return -EAGAIN;
+		}
+
+		q.next = z1_futex_buckets[bucket];
+		z1_futex_buckets[bucket] = &q;
+		q.queued = true;
+		set_current_state(TASK_INTERRUPTIBLE);
 		spin_unlock_irqrestore(&z1_futex_lock, flags);
-		return woken;
+
+		schedule();
+
+		/* The waiter, and ONLY the waiter, reclaims its stack object.
+		 * A signal or spurious wake must leave no dangling queue node. */
+		spin_lock_irqsave(&z1_futex_lock, flags);
+		if (q.queued) {
+			for (pp = &z1_futex_buckets[bucket]; *pp;
+			     pp = &(*pp)->next) {
+				if (*pp == &q) {
+					*pp = q.next;
+					break;
+				}
+			}
+			q.queued = false;
+		}
+		result = q.woken ? 0 : signal_pending(current) ? -EINTR : 0;
+		__set_current_state(TASK_RUNNING);
+		spin_unlock_irqrestore(&z1_futex_lock, flags);
+		return result;
+	}
+	if (cmd == FUTEX_WAKE_OP) {
+		unsigned int woken_n = z1_futex_wake_mm(mm, uaddr, val);
+
+		printk(KERN_INFO "Z1FUTEX WAKE uaddr=%px op=%d nwake=%u woken=%u blink=%u rip=%llx pid=%d comm=%s\n",
+		       uaddr, op, val, woken_n, bword, grip,
+		       current->pid, current->comm);
+		return woken_n;
 	}
 	return -ENOSYS;
 }

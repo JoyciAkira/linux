@@ -183,6 +183,7 @@ kwa_task_entry(u32 task_token)
 
 	slot = kwa_task_take(task_token);
 	BUG_ON(!slot); // host must never start an unregistered/started task
+	pr_info("Z1_T0: kwa_task_entry token=%u task=%p pid=%d\n", task_token, slot->task, slot->task ? slot->task->pid : -1);
 
 	if (task_token == 0) {
 		/* Boot: the known pristine root stack, outside any foreign
@@ -226,6 +227,7 @@ kwa_task_entry(u32 task_token)
 			       KWA_STACK_ALIGN);
 	set_stack_pointer((void *)stack_top);
 	WRITE_ONCE(ti->k5_park_floor, stack_top);
+	pr_info("Z1_T0: stack adopted stack_top=%lx cpu=%d fn=%p\n", stack_top, cpu, slot->fn);
 
 	kwa_task_entry_inner(task, ti, slot, cpu);
 }
