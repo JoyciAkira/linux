@@ -172,6 +172,8 @@ static void *kwa_boot_sp;
  * task's broker identity (records, parked suspensions, deadline resumes). */
 static atomic64_t kwa_token_seq = ATOMIC64_INIT(0);
 
+extern struct task_struct init_task;
+
 u32 kwa_task_token(const struct task_struct *task)
 {
 	u32 cached;
@@ -182,10 +184,10 @@ u32 kwa_task_token(const struct task_struct *task)
 	cached = task_thread_info(task)->k5_token;
 	if (cached)
 		return cached;
-	/* Unregistered/boot-idle: legacy pointer derivation. pid 0 (idle/boot
-	 * slot wire token conventions) keeps the historical identity. */
-	if (task->pid == 0)
-		return (u32)(uintptr_t)task;
+	/* Unregistered/boot-idle: legacy pointer derivation. NOTE: never read
+	 * k5_token as a discriminator here for unregistered tasks — a forked
+	 * child's thread_info is inherited from its parent and would leak the
+	 * parent's token. */
 	return (u32)(uintptr_t)task;
 }
 
@@ -199,19 +201,23 @@ struct kwa_task_slot *kwa_task_register(struct task_struct *task,
 	for (slot = kwa_task_slots; slot < &kwa_task_slots[KWA_TASK_SLOTS];
 	     slot++) {
 		if (slot->token == 0 && slot->fn == NULL) {
-			/* Kernel threads / idle keep the pointer identity (pid 0
-			 * conventions, boot slot). User-facing tasks (pid > 0)
-			 * get a sequence-mixed token: unique across task
-			 * lifetimes, never 0, never colliding with a dead
-			 * task's still-parked broker identity. */
-			if (task->pid > 0) {
+			/* The static boot idle (init_task) keeps its historical
+			 * pointer identity. EVERY other task — including forked
+			 * children whose p->pid is still unallocated at
+			 * copy_thread time (alloc_pid runs later) — gets a
+			 * sequence-mixed token: unique across task lifetimes,
+			 * never 0, never colliding with a dead task's parked
+			 * broker identity. Do NOT branch on task->pid here and
+			 * do NOT use kwa_task_token() (the inherited k5_token
+			 * cache would duplicate the parent's identity). */
+			if (task != &init_task) {
 				u64 seq = atomic64_inc_return(&kwa_token_seq);
 
 				tok = (u32)((seq * 0x9E3779B97F4A7C15ULL) >> 32);
 				if (tok == 0)
 					tok = 1;
 			} else {
-				tok = kwa_task_token(task);
+				tok = (u32)(uintptr_t)task;
 			}
 			slot->token = tok;
 			task_thread_info(task)->k5_token = tok;
