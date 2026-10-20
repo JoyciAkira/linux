@@ -167,16 +167,54 @@ static struct kwa_task_slot kwa_task_slots[KWA_TASK_SLOTS];
 
 static void *kwa_boot_sp;
 
+/* K5 identity: per-registration sequence. Mixed into every new user-task
+ * token so slab-recycled task_struct addresses can never resurrect a dead
+ * task's broker identity (records, parked suspensions, deadline resumes). */
+static atomic64_t kwa_token_seq = ATOMIC64_INIT(0);
+
+u32 kwa_task_token(const struct task_struct *task)
+{
+	u32 cached;
+
+	if (!task)
+		return 0;
+	/* Registered tasks carry their broker-visible token in thread_info. */
+	cached = task_thread_info(task)->k5_token;
+	if (cached)
+		return cached;
+	/* Unregistered/boot-idle: legacy pointer derivation. pid 0 (idle/boot
+	 * slot wire token conventions) keeps the historical identity. */
+	if (task->pid == 0)
+		return (u32)(uintptr_t)task;
+	return (u32)(uintptr_t)task;
+}
+
 struct kwa_task_slot *kwa_task_register(struct task_struct *task,
 					int (*fn)(void *), void *fn_arg,
 					u8 flags)
 {
 	struct kwa_task_slot *slot;
+	u32 tok;
 
 	for (slot = kwa_task_slots; slot < &kwa_task_slots[KWA_TASK_SLOTS];
 	     slot++) {
 		if (slot->token == 0 && slot->fn == NULL) {
-			slot->token = kwa_task_token(task);
+			/* Kernel threads / idle keep the pointer identity (pid 0
+			 * conventions, boot slot). User-facing tasks (pid > 0)
+			 * get a sequence-mixed token: unique across task
+			 * lifetimes, never 0, never colliding with a dead
+			 * task's still-parked broker identity. */
+			if (task->pid > 0) {
+				u64 seq = atomic64_inc_return(&kwa_token_seq);
+
+				tok = (u32)((seq * 0x9E3779B97F4A7C15ULL) >> 32);
+				if (tok == 0)
+					tok = 1;
+			} else {
+				tok = kwa_task_token(task);
+			}
+			slot->token = tok;
+			task_thread_info(task)->k5_token = tok;
 			slot->task = task;
 			slot->fn = fn;
 			slot->fn_arg = fn_arg;

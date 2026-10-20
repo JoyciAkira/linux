@@ -38,11 +38,11 @@ u32 get_irq_enabled(void);
 void wasm_set_thread_done(int done);
 int wasm_get_thread_done(void);
 
-/* K5: opaque kernel-owned task token = task_struct linear address (wasm32). */
-static inline u32 kwa_task_token(const struct task_struct *task)
-{
-	return (u32)(uintptr_t)task;
-}
+/* K5: opaque kernel-owned task token. Sequence-assigned at registration
+ * (kwa_task_register) and cached in thread_info->k5_token; falls back to the
+ * task_struct linear address for unregistered/boot-idle tasks. Pointer-derived
+ * tokens collide across slab-recycled task lifetimes (run4 T0 blocker). */
+u32 kwa_task_token(const struct task_struct *task);
 
 /* Wasm C ABI: __stack_pointer must stay 16-byte aligned; V8 additionally
  * rejects non-naturally-aligned i64 atomics, which any sp-anchored storage

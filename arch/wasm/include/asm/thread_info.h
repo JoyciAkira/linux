@@ -35,6 +35,12 @@ struct thread_info {
 	unsigned long k5_park_floor;
 	u32 k5_flags;
 	int k5_reaped_child;
+	/* K5 identity: opaque broker token assigned at kwa_task_register.
+	 * 0 = unregistered (token falls back to the legacy pointer derivation).
+	 * Sequence-based tokens prevent slab-recycled task_struct addresses from
+	 * colliding with broker records/suspensions of dead tasks (run4 T0:
+	 * pthread child inherited zombie token 73417216). */
+	u32 k5_token;
 };
 
 /* K5 flags */
@@ -52,6 +58,7 @@ struct thread_info {
 		.k5_park_floor = 0,                  \
 		.k5_flags = 0,                       \
 		.k5_reaped_child = 0,                \
+		.k5_token = 0,                       \
 	}
 
 #define TIF_SYSCALL_TRACE 0 /* syscall trace active */
