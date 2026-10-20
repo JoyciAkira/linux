@@ -605,6 +605,15 @@ SYSCALL_DEFINE6(z1_futex, u32 __user *, uaddr, int, op, u32, val,
 		if (raw_copy_from_user(&cur, uaddr, sizeof(cur)))
 			return -EFAULT;
 		if (cur != val) {
+			/* K5 single-CPU fairness: this kernel has no timer
+			 * preemption of CPU-bound guests. A waiter spinning on
+			 * value-mismatch (musl join/lock retry loops) would
+			 * starve every runnable sibling forever (run 8: the
+			 * freshly cloned thread never ran). Voluntary
+			 * schedule() on the mismatch path gives runnable tasks
+			 * a slice; Linux semantics are preserved (-EAGAIN is
+			 * still returned to the caller after the switch). */
+			schedule();
 			printk(KERN_INFO "Z1FUTEX WAIT-EAGAIN uaddr=%px op=%d val=%u cur=%u blink=%u rip=%llx pid=%d comm=%s\n",
 			       uaddr, op, val, cur, bword, grip,
 			       current->pid, current->comm);
@@ -624,6 +633,9 @@ SYSCALL_DEFINE6(z1_futex, u32 __user *, uaddr, int, op, u32, val,
 		}
 		if (cur != val) {
 			spin_unlock_irqrestore(&z1_futex_lock, flags);
+			/* Same fairness argument as the first-check path above:
+			 * lose the CPU once before reporting the mismatch. */
+			schedule();
 			printk(KERN_INFO "Z1FUTEX RECHECK-EAGAIN uaddr=%px op=%d val=%u cur=%u blink=%u rip=%llx pid=%d comm=%s\n",
 			       uaddr, op, val, cur, bword, grip,
 			       current->pid, current->comm);
