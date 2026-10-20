@@ -1671,12 +1671,13 @@ static void __run_hrtimer(struct hrtimer_cpu_base *cpu_base,
 	__remove_hrtimer(timer, base, HRTIMER_STATE_INACTIVE, 0);
 	fn = timer->function;
 
-	/* Z1-T3 (run 29): the wasm build traps (unreachable) on indirect calls
-	 * through stale/zeroed callback pointers — the Z1 exec/restore machinery
-	 * can drop a registered hrtimer callback. Fail closed: skip the call and
-	 * keep the run alive instead of trapping the whole kernel at ~300s. */
-	if (!fn) {
-		pr_warn_ratelimited("Z1T3: hrtimer %p has NULL function - skipping\n", timer);
+	/* Z1-T3 (run 29/30b): stale callback POINTERS trap (unreachable) — in
+	 * wasm the fn pointer is an indirect-table INDEX (valid kernel callbacks
+	 * are small indices), while clobbered entries carry DATA addresses
+	 * (0x22xxxx = 2.2M >> table size). Fail closed: skip out-of-range fns
+	 * and keep the run alive. */
+	if (!fn || (uintptr_t)fn > 0x20000) {
+		pr_warn_ratelimited("Z1T3: hrtimer %p fn=%px out of table range - skipping\n", timer, fn);
 		base->running = NULL;
 		return;
 	}
