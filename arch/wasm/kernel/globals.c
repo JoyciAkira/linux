@@ -213,7 +213,11 @@ struct kwa_task_slot *kwa_task_register(struct task_struct *task,
 			if (task != &init_task) {
 				u64 seq = atomic64_inc_return(&kwa_token_seq);
 
-				tok = (u32)((seq * 0x9E3779B97F4A7C15ULL) >> 32);
+				/* 31-bit mask: the token crosses JS i32 boundaries
+				 * (Atomics, wasm params) — bit31 would surface as a
+				 * NEGATIVE number in the broker and miss every
+				 * tasks.get() lookup (run 7: inheritFrom<0). */
+				tok = (u32)(((seq * 0x9E3779B97F4A7C15ULL) >> 33) & 0x7FFFFFFF);
 				if (tok == 0)
 					tok = 1;
 			} else {
