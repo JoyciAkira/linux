@@ -83,9 +83,12 @@ void cpu_relax(void)
 	(void)0;
 	// K5: bounded self-resume yield; the authority event loop breathes and
 	// resumes this same task after the deadline.
+	// Z1-F11 T0: round-robin — name the NEXT registered task as successor so
+	// a freshly cloned thread gets slices (run 31: the child got 11 slices
+	// in 600s while the parent spun with nextTask=self).
 	kwa_context_suspend(&ctx, KWA_YIELD_RELAX,
 			    wasm_kernel_get_now_nsec() + 10 * 1000 * 1000,
-			    kwa_task_token(get_current_task()));
+			    kwa_task_next_runnable(kwa_task_token(get_current_task())));
 	local_irq_restore(flags);
 }
 

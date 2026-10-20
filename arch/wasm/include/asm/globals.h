@@ -100,6 +100,9 @@ struct kwa_task_slot *kwa_task_register(struct task_struct *task,
 					int (*fn)(void *), void *fn_arg,
 					u8 flags);
 struct kwa_task_slot *kwa_task_lookup(u32 token);
+/* Z1-F11 T0: round-robin successor for cooperative yields (cpu_relax) —
+ * returns the token of the next registered task != self, or 0. */
+u32 kwa_task_next_runnable(u32 self_token);
 struct kwa_task_slot *kwa_task_take(u32 token);
 void kwa_task_retire(u32 token);
 /* Bridge validation: live, started, non-exiting task; claims running_cpu. */

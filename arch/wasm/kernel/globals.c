@@ -260,6 +260,22 @@ struct kwa_task_slot *kwa_task_lookup(u32 token)
 	return NULL;
 }
 
+/* Z1-F11 T0: round-robin successor for cooperative yields — the next
+ * registered task != self, else 0 (no other runnable). Without this the
+ * RELAX yield re-picks SELF forever and a freshly cloned thread starves
+ * (run 31: the child got 11 slices in 600s while the parent spun). */
+u32 kwa_task_next_runnable(u32 self_token)
+{
+	struct kwa_task_slot *slot;
+
+	for (slot = kwa_task_slots; slot < &kwa_task_slots[KWA_TASK_SLOTS];
+	     slot++) {
+		if (slot->fn && slot->token && slot->token != self_token)
+			return slot->token;
+	}
+	return 0;
+}
+
 struct kwa_task_slot *kwa_task_take(u32 token)
 {
 	struct kwa_task_slot *slot = kwa_task_lookup(token);
