@@ -614,9 +614,9 @@ SYSCALL_DEFINE6(z1_futex, u32 __user *, uaddr, int, op, u32, val,
 			 * a slice; Linux semantics are preserved (-EAGAIN is
 			 * still returned to the caller after the switch). */
 			schedule();
-			printk(KERN_INFO "Z1FUTEX WAIT-EAGAIN uaddr=%px op=%d val=%u cur=%u blink=%u rip=%llx pid=%d comm=%s\n",
+			printk(KERN_INFO "Z1FUTEX WAIT-EAGAIN uaddr=%px op=%d val=%u cur=%u blink=%u rip=%llx pid=%d comm=%s mm=%px\n",
 			       uaddr, op, val, cur, bword, grip,
-			       current->pid, current->comm);
+			       current->pid, current->comm, current->mm);
 			return -EAGAIN;
 		}
 
@@ -636,9 +636,9 @@ SYSCALL_DEFINE6(z1_futex, u32 __user *, uaddr, int, op, u32, val,
 			/* Same fairness argument as the first-check path above:
 			 * lose the CPU once before reporting the mismatch. */
 			schedule();
-			printk(KERN_INFO "Z1FUTEX RECHECK-EAGAIN uaddr=%px op=%d val=%u cur=%u blink=%u rip=%llx pid=%d comm=%s\n",
+			printk(KERN_INFO "Z1FUTEX RECHECK-EAGAIN uaddr=%px op=%d val=%u cur=%u blink=%u rip=%llx pid=%d comm=%s mm=%px\n",
 			       uaddr, op, val, cur, bword, grip,
-			       current->pid, current->comm);
+			       current->pid, current->comm, current->mm);
 			return -EAGAIN;
 		}
 
@@ -671,9 +671,9 @@ SYSCALL_DEFINE6(z1_futex, u32 __user *, uaddr, int, op, u32, val,
 	if (cmd == FUTEX_WAKE_OP) {
 		unsigned int woken_n = z1_futex_wake_mm(mm, uaddr, val);
 
-		printk(KERN_INFO "Z1FUTEX WAKE uaddr=%px op=%d nwake=%u woken=%u blink=%u rip=%llx pid=%d comm=%s\n",
+		printk(KERN_INFO "Z1FUTEX WAKE uaddr=%px op=%d nwake=%u woken=%u blink=%u rip=%llx pid=%d comm=%s mm=%px\n",
 		       uaddr, op, val, woken_n, bword, grip,
-		       current->pid, current->comm);
+		       current->pid, current->comm, current->mm);
 		return woken_n;
 	}
 	return -ENOSYS;
