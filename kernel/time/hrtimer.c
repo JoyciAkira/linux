@@ -1671,6 +1671,16 @@ static void __run_hrtimer(struct hrtimer_cpu_base *cpu_base,
 	__remove_hrtimer(timer, base, HRTIMER_STATE_INACTIVE, 0);
 	fn = timer->function;
 
+	/* Z1-T3 (run 29): the wasm build traps (unreachable) on indirect calls
+	 * through stale/zeroed callback pointers — the Z1 exec/restore machinery
+	 * can drop a registered hrtimer callback. Fail closed: skip the call and
+	 * keep the run alive instead of trapping the whole kernel at ~300s. */
+	if (!fn) {
+		pr_warn_ratelimited("Z1T3: hrtimer %p has NULL function - skipping\n", timer);
+		base->running = NULL;
+		return;
+	}
+
 	/*
 	 * Clear the 'is relative' flag for the TIME_LOW_RES case. If the
 	 * timer is restarted with a period then it becomes an absolute
