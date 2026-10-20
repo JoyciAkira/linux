@@ -1671,6 +1671,11 @@ static void __run_hrtimer(struct hrtimer_cpu_base *cpu_base,
 	__remove_hrtimer(timer, base, HRTIMER_STATE_INACTIVE, 0);
 	fn = timer->function;
 
+	/* Z1-T3 instrumentation (run32b): log the fn INDEX at execution —
+	 * compare with the registration-side values to prove the stale-index
+	 * shift and identify the trapping timer. */
+	pr_warn_ratelimited("Z1T3 run: timer=%p fn=%px idx=%#x\n", timer, fn, (u32)(uintptr_t)fn);
+
 	/* Z1-T3 (run 29/30b): stale callback POINTERS trap (unreachable) — in
 	 * wasm the fn pointer is an indirect-table INDEX (valid kernel callbacks
 	 * are small indices), while clobbered entries carry DATA addresses
