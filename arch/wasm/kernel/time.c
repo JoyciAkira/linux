@@ -63,7 +63,7 @@ static struct clocksource clocksource = {
 	.name = "wasm",
 	.rating = 499,
 	.read = clock_read,
-	.flags = CLOCK_SOURCE_IS_CONTINUOUS,
+	.flags = CLOCK_SOURCE_IS_CONTINUOUS | CLOCK_SOURCE_VALID_FOR_HRES,
 	.mask = CLOCKSOURCE_MASK(64),
 };
 
