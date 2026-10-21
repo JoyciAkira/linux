@@ -1671,10 +1671,21 @@ static void __run_hrtimer(struct hrtimer_cpu_base *cpu_base,
 	__remove_hrtimer(timer, base, HRTIMER_STATE_INACTIVE, 0);
 	fn = timer->function;
 
-	/* Z1-T3 instrumentation (run32b): log the fn INDEX at execution —
-	 * compare with the registration-side values to prove the stale-index
-	 * shift and identify the trapping timer. */
-	pr_warn_ratelimited("Z1T3 run: timer=%p fn=%px idx=%#x\n", timer, fn, (u32)(uintptr_t)fn);
+	/* Z1-T3 instrumentation: log ONLY fn-index TRANSITIONS (hrtimers fire
+	 * constantly — an unconditional printk floods the console and OOMs the
+	 * page, run 33b). The last logged idx before a trap identifies the
+	 * poisoning timer. */
+	{
+		static u32 last_idx;
+		static bool seen;
+		u32 cur = (u32)(uintptr_t)fn;
+
+		if (!seen || cur != last_idx) {
+			last_idx = cur;
+			seen = true;
+			pr_warn("Z1T3 run: timer=%p fn=%px idx=%#x\n", timer, fn, cur);
+		}
+	}
 
 	/* Z1-T3 (run 29/30b): stale callback POINTERS trap (unreachable) — in
 	 * wasm the fn pointer is an indirect-table INDEX (valid kernel callbacks
