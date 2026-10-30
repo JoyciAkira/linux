@@ -165,6 +165,81 @@ u64 kwa_context_suspend(struct kwa_exec_ctx *ctx, u32 reason, u64 deadline_ns,
 
 static struct kwa_task_slot kwa_task_slots[KWA_TASK_SLOTS];
 
+/* G03 diagnostic ABI v1: header[16], then count rows of 12 u32.
+ * Header: magic,version,count,stride,current_token,current_pid,cpu,
+ * irq_available,irqflags,pending_lo,pending_hi,words,capacity,0,current_pc,
+ * current_registered. Rows: wire_token,task_ptr,pid,tgid,state,exit_state,
+ * on_rq,on_cpu,running_cpu,preempt_count,thread_flags,k5_park_floor.
+ * The registry already bounds live tasks to KWA_TASK_SLOTS; no RCU walk,
+ * locks, allocation, host imports or suspension are needed here. */
+static u32 z1_sched_buf[16 + KWA_TASK_SLOTS * 12];
+static u32 z1_sched_stack[4096] __aligned(16);
+void z1_irq_snapshot(u32 *out);
+
+static noinline u32 z1_sched_dump_inner(void)
+{
+	struct task_struct *cur = get_current_task();
+	unsigned int i, n = 0;
+	u32 *b = z1_sched_buf;
+
+	b[0] = 0x47335343;
+	b[1] = 1;
+	b[3] = 12;
+	b[4] = kwa_task_token(cur);
+	b[5] = U32_MAX;
+	z1_irq_snapshot(&b[6]);
+	b[12] = KWA_TASK_SLOTS;
+	b[13] = b[14] = b[15] = 0;
+	for (i = 0; i < KWA_TASK_SLOTS; i++) {
+		struct kwa_task_slot *s = &kwa_task_slots[i];
+		struct task_struct *t = READ_ONCE(s->task);
+		struct thread_info *ti;
+		u32 *r;
+
+		if (!READ_ONCE(s->fn) || !t)
+			continue;
+		ti = task_thread_info(t);
+		r = &b[16 + n++ * 12];
+		r[0] = READ_ONCE(s->token);
+		r[1] = kwa_task_token(t);
+		r[2] = READ_ONCE(t->pid);
+		r[3] = READ_ONCE(t->tgid);
+		r[4] = READ_ONCE(t->__state);
+		r[5] = READ_ONCE(t->exit_state);
+		r[6] = READ_ONCE(t->on_rq);
+#ifdef CONFIG_SMP
+		r[7] = READ_ONCE(t->on_cpu);
+#else
+		r[7] = 0;
+#endif
+		r[8] = atomic_read(&ti->running_cpu);
+		r[9] = READ_ONCE(ti->preempt_count);
+		r[10] = READ_ONCE(ti->flags);
+		r[11] = READ_ONCE(ti->k5_park_floor);
+		if (t == cur) {
+			b[5] = r[2];
+			b[14] = r[9];
+			b[15] = 1;
+		}
+	}
+	b[2] = n;
+	b[11] = 16 + n * 12;
+	return (u32)(uintptr_t)b;
+}
+
+/* Scalar-only trampoline: never build a C frame on a parked task's stack.
+ * Inner code cannot suspend; restore the exact incoming stack pointer. */
+__attribute__((export_name("z1_sched_dump"))) u32 z1_sched_dump(void)
+{
+	void *saved_sp = get_stack_pointer();
+	u32 result;
+
+	set_stack_pointer(&z1_sched_stack[ARRAY_SIZE(z1_sched_stack)]);
+	result = z1_sched_dump_inner();
+	set_stack_pointer(saved_sp);
+	return result;
+}
+
 static void *kwa_boot_sp;
 
 struct kwa_task_slot *kwa_task_register(struct task_struct *task,

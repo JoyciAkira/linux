@@ -10,6 +10,9 @@
 #include <asm/z1_futex.h>
 #include <asm/process_events.h>
 #include <asm/wasm_imports.h>
+/* G03 type 13 records HARDIRQ_MASK on syscall entry/exit; it does not
+ * establish why that context exists. Correlate with suspended IRQ frames. */
+extern void z1_llog(u32 type, u32 lock_id, u32 site, u32 token, u32 data);
 
 /* Bytes reserved below the park floor for each new syscall continuation. */
 #define KWA_SYSCALL_STACK_HEADROOM 1024
@@ -186,6 +189,14 @@ kwa_syscall_inner(struct task_struct *task, struct thread_info *ti, long nr,
 	set_current_cpu(atomic_read(&ti->running_cpu));
 	set_current_task(task); /* publish: this task executes on cpu */
 
+	/* Site = syscall nr on entry, nr|0x8000 on exit; data = preempt_count.
+	 * Only the anomalous HARDIRQ case is logged. No guard or repair. */
+	{
+		u32 z1_pc = preempt_count();
+		if (z1_pc & HARDIRQ_MASK)
+			z1_llog(13, 0, (u32)nr, kwa_task_token(task), z1_pc);
+	}
+
 	ret = wasm_syscall(nr, arg0, arg1, arg2, arg3, arg4, arg5);
 
 	/* Post-wait certification (event 10): a successful wait4 records the
@@ -244,6 +255,15 @@ kwa_syscall_inner(struct task_struct *task, struct thread_info *ti, long nr,
 	 * the actual return — never from the shared diagnostics globals. */
 	wasm_kernel_syscall_complete(kwa_task_token(task), dispatch_id,
 				     (u32)ret, pid, tgid, generation);
+	/* Exit-side HARDIRQ probe: compare preempt_count after wasm_syscall.
+	 * If HARDIRQ_MASK is still set here, the syscall returned without
+	 * clearing the nested IRQ context — possible leak or stuck resume. */
+	{
+		u32 z1_pc_exit = preempt_count();
+		if (z1_pc_exit & HARDIRQ_MASK)
+			z1_llog(13, 0, (u32)nr | 0x8000u,
+				kwa_task_token(task), z1_pc_exit);
+	}
 	return ret;
 }
 

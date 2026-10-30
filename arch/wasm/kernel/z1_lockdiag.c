@@ -21,9 +21,10 @@
 #include <asm/globals.h>
 #include <asm/wasm_imports.h>
 
-/* Z1-G03-DIAG: 256 → 2048 (48 KiB static). cpu_relax lock-held probes
- * (0x70/0x71) fire per spin iteration; 256 wrapped before any stall dump. */
-#define Z1_LD_EVENTS 2048
+/* G03 captures lost 192876 records with a 2048-entry ring during one
+ * process/cleanup smoke. Keep the producer unchanged and enlarge this
+ * diagnostic-only static ring to cover bursts between host snapshots. */
+#define Z1_LD_EVENTS 65536
 #define Z1_LD_WORDS 6
 
 static u32 z1_ld_buf[Z1_LD_EVENTS * Z1_LD_WORDS];
@@ -71,4 +72,15 @@ __attribute__((export_name("z1_ldiag_count"))) u32 z1_ldiag_count(void)
 __attribute__((export_name("z1_ldiag_words"))) u32 z1_ldiag_words(void)
 {
 	return Z1_LD_WORDS;
+}
+
+/* Unlike the historical self-test export, this never modifies the ring. */
+__attribute__((export_name("z1_ldiag_data_ptr"))) u32 z1_ldiag_data_ptr(void)
+{
+	return (u32)(uintptr_t)z1_ld_buf;
+}
+
+__attribute__((export_name("z1_ldiag_capacity"))) u32 z1_ldiag_capacity(void)
+{
+	return Z1_LD_EVENTS;
 }

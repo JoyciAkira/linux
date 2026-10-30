@@ -14,6 +14,23 @@
 static DEFINE_PER_CPU(unsigned long, irqflags);
 static DEFINE_PER_CPU(atomic64_t, irq_pending);
 
+/* Diagnostic reader called only on the dedicated dump stack. No IRQ delivery. */
+void z1_irq_snapshot(u32 *out)
+{
+	int cpu = get_current_cpu();
+	u64 pending = 0;
+
+	out[0] = (u32)cpu;
+	out[1] = cpu >= 0 && cpu < NR_CPUS;
+	out[2] = 0;
+	if (out[1]) {
+		out[2] = READ_ONCE(per_cpu(irqflags, cpu));
+		pending = atomic64_read(per_cpu_ptr(&irq_pending, cpu));
+	}
+	out[3] = (u32)pending;
+	out[4] = (u32)(pending >> 32);
+}
+
 void wasm_set_timer_deadline(u64 deadline_ns)
 {
 	wasm_kernel_set_timer_deadline(get_current_cpu(), deadline_ns);
@@ -52,7 +69,9 @@ void cpu_relax(void)
 	 * (caller already had IRQs off — e.g. __send_to_port under hp->lock +
 	 * outvq_lock). Site 0x70 = park, data = deadline low32; 0x71 = resumed,
 	 * data = parked ns low32. A stall whose LAST event on PID 1's token is
-	 * 0x70 with no 0x71 proves the host lost the reason-5 self-resume. */
+	 * 0x70 with no 0x71 is an observation bounded by the ring window and
+	 * possible overwrite; proving host-lost resume requires correlating
+	 * host-side state and ruling out buffer loss. */
 	{
 		int z1_held = arch_irqs_disabled_flags(flags);
 		u64 z1_t0 = wasm_kernel_get_now_nsec();

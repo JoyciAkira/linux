@@ -14,6 +14,9 @@
 #include <linux/kmsan.h>
 #include <linux/spinlock.h>
 #include <xen/xen.h>
+#ifdef CONFIG_WASM
+#include <asm/globals.h>
+#endif
 
 #ifdef DEBUG
 /* For development, we want to crash whenever the ring is screwed. */
@@ -211,6 +214,117 @@ struct vring_virtqueue {
 	ktime_t last_add_time;
 #endif
 };
+
+#ifdef CONFIG_WASM
+/* G03 v1: header[8] = magic,version,count,stride,queue_cap,desc_cap,
+ * untracked_live,words. Each queue has 16 metadata words followed by
+ * desc_cap rows [data_ptr,indirect_ptr,num,last]. Metadata is:
+ * device_id,index,num,desc_ptr,driver_event_ptr,device_event_ptr,next_avail,
+ * avail_wrap,last_used_with_wrap,num_free,free_head,num_added,event_flags,
+ * avail_used_flags,broken,desc_state_rows.
+ * ponytail: at most 16 live packed queues / 256 descriptors per queue;
+ * counts expose overflow, increase these bounds if a witness needs more.
+ * All kernel execution is on the single authority worker. The synchronous
+ * dump cannot suspend and never writes queue state. Remove registrations
+ * before freeing the queue so idle snapshots cannot retain freed pointers. */
+#define Z1_VQ_CAP 16
+#define Z1_DESC_CAP 256
+#define Z1_VQ_STRIDE (16 + Z1_DESC_CAP * 4)
+static struct vring_virtqueue *z1_diag_vqs[Z1_VQ_CAP];
+static u32 z1_diag_untracked;
+static u32 z1_vq_buf[8 + Z1_VQ_CAP * Z1_VQ_STRIDE];
+static u32 z1_vq_stack[4096] __aligned(16);
+
+static void z1_vq_register(struct vring_virtqueue *vq)
+{
+	unsigned int i;
+
+	for (i = 0; i < Z1_VQ_CAP; i++)
+		if (!z1_diag_vqs[i]) {
+			z1_diag_vqs[i] = vq;
+			return;
+		}
+	z1_diag_untracked++;
+}
+
+static void z1_vq_unregister(struct vring_virtqueue *vq)
+{
+	unsigned int i;
+
+	if (!vq->packed_ring)
+		return;
+	for (i = 0; i < Z1_VQ_CAP; i++)
+		if (z1_diag_vqs[i] == vq) {
+			z1_diag_vqs[i] = NULL;
+			return;
+		}
+	if (z1_diag_untracked)
+		z1_diag_untracked--;
+}
+
+static noinline u32 z1_vq_dump_inner(void)
+{
+	unsigned int i, j, n = 0;
+	u32 *b = z1_vq_buf;
+
+	b[0] = 0x47335651;
+	b[1] = 1;
+	b[3] = Z1_VQ_STRIDE;
+	b[4] = Z1_VQ_CAP;
+	b[5] = Z1_DESC_CAP;
+	b[6] = z1_diag_untracked;
+	for (i = 0; i < Z1_VQ_CAP; i++) {
+		struct vring_virtqueue *vq = READ_ONCE(z1_diag_vqs[i]);
+		unsigned int num;
+		u32 *r;
+
+		if (!vq)
+			continue;
+		r = &b[8 + n++ * Z1_VQ_STRIDE];
+		num = READ_ONCE(vq->packed.vring.num);
+		r[0] = READ_ONCE(vq->vq.vdev->id.device);
+		r[1] = READ_ONCE(vq->vq.index);
+		r[2] = num;
+		r[3] = (u32)(uintptr_t)READ_ONCE(vq->packed.vring.desc);
+		r[4] = (u32)(uintptr_t)READ_ONCE(vq->packed.vring.driver);
+		r[5] = (u32)(uintptr_t)READ_ONCE(vq->packed.vring.device);
+		r[6] = READ_ONCE(vq->packed.next_avail_idx);
+		r[7] = READ_ONCE(vq->packed.avail_wrap_counter);
+		r[8] = READ_ONCE(vq->last_used_idx);
+		r[9] = READ_ONCE(vq->vq.num_free);
+		r[10] = READ_ONCE(vq->free_head);
+		r[11] = READ_ONCE(vq->num_added);
+		r[12] = READ_ONCE(vq->packed.event_flags_shadow);
+		r[13] = READ_ONCE(vq->packed.avail_used_flags);
+		r[14] = READ_ONCE(vq->broken);
+		r[15] = min(num, (unsigned int)Z1_DESC_CAP);
+		for (j = 0; j < r[15]; j++) {
+			struct vring_desc_state_packed *s = &vq->packed.desc_state[j];
+			u32 *d = &r[16 + j * 4];
+
+			d[0] = (u32)(uintptr_t)READ_ONCE(s->data);
+			d[1] = (u32)(uintptr_t)READ_ONCE(s->indir_desc);
+			d[2] = READ_ONCE(s->num);
+			d[3] = READ_ONCE(s->last);
+		}
+	}
+	b[2] = n;
+	b[7] = 8 + n * Z1_VQ_STRIDE;
+	return (u32)(uintptr_t)b;
+}
+
+/* No frame may be allocated on a parked task's linear-memory stack. */
+__attribute__((export_name("z1_vq_dump"))) u32 z1_vq_dump(void)
+{
+	void *saved_sp = get_stack_pointer();
+	u32 result;
+
+	set_stack_pointer(&z1_vq_stack[ARRAY_SIZE(z1_vq_stack)]);
+	result = z1_vq_dump_inner();
+	set_stack_pointer(saved_sp);
+	return result;
+}
+#endif
 
 static struct virtqueue *__vring_new_virtqueue(unsigned int index,
 					       struct vring_virtqueue_split *vring_split,
@@ -2081,6 +2195,9 @@ static struct virtqueue *vring_create_virtqueue_packed(
 	spin_lock(&vdev->vqs_list_lock);
 	list_add_tail(&vq->vq.list, &vdev->vqs);
 	spin_unlock(&vdev->vqs_list_lock);
+#ifdef CONFIG_WASM
+	z1_vq_register(vq);
+#endif
 	return &vq->vq;
 
 err_state_extra:
@@ -2728,6 +2845,9 @@ static void vring_free(struct virtqueue *_vq)
 void vring_del_virtqueue(struct virtqueue *_vq)
 {
 	struct vring_virtqueue *vq = to_vvq(_vq);
+#ifdef CONFIG_WASM
+	z1_vq_unregister(vq);
+#endif
 
 	spin_lock(&vq->vq.vdev->vqs_list_lock);
 	list_del(&_vq->list);
