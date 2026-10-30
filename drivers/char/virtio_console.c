@@ -629,9 +629,13 @@ static ssize_t __send_to_port(struct port *port, struct scatterlist *sg,
 
 	err = virtqueue_add_outbuf(out_vq, sg, nents, data, GFP_ATOMIC);
 
+	/* Z1-G03-DIAG: 0x60 = pre-kick, data = num_free (H5 check: must be >0
+	 * for console); 0x61 = kick returned (absent ⇒ H3: Suspending notify
+	 * import never resumed). */
+	z1_llog(5, 3, 0x60, kwa_task_token(current), (u32)out_vq->num_free);
 	/* Tell Host to go! */
 	virtqueue_kick(out_vq);
-	/* z1_llog(6, 2, 7, kwa_task_token(current), (u32)err); */
+	z1_llog(5, 3, 0x61, kwa_task_token(current), (u32)err);
 
 	if (err) {
 		in_count = 0;
@@ -659,12 +663,16 @@ static ssize_t __send_to_port(struct port *port, struct scatterlist *sg,
 		       && !virtqueue_is_broken(out_vq)) {
 			cpu_relax();
 			if ((++spins & 0xFFF) == 0) {
-				/* Z1-F11-C3-B: desc flags at the guest's used cursor. */
+				/* Z1-G03-DIAG: 0x62 every 4096 spins = resumes keep
+				 * arriving but get_buf stays NULL (H2: used-ring index
+				 * / wrap-counter / ordering). data = guest used-cursor
+				 * desc flags. */
 				u32 z1flags = virtqueue_debug_used_flags(out_vq);
-				/* z1_llog(4, 2, 7, kwa_task_token(current), z1flags); */
+				z1_llog(5, 3, 0x62, kwa_task_token(current), z1flags);
 			}
 		}
-		/* z1_llog(4, 2, 7, kwa_task_token(current), (u32)spins | 0x80000000u); */
+		/* Z1-G03-DIAG: 0x63 = spin exit, data = total spins. */
+		z1_llog(5, 3, 0x63, kwa_task_token(current), (u32)spins);
 	}
 done:
 	/* z1_llog(2, 2, 7, kwa_task_token(current), (u32)in_count); */

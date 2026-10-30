@@ -48,12 +48,26 @@ void cpu_relax(void)
 	/* C3-A rev2: type-3 events removed from the ring — at ~100/s they
 	 * wrapped the 256-entry buffer before any dump, drowning the lock
 	 * events. Atomic-yield volume is already established (1003/71s). */
-	(void)0;
-	// K5: bounded self-resume yield; the authority event loop breathes and
-	// resumes this same task after the deadline.
-	kwa_context_suspend(&ctx, KWA_YIELD_RELAX,
-			    wasm_kernel_get_now_nsec() + 10 * 1000 * 1000,
-			    kwa_task_token(get_current_task()));
+	/* Z1-G03-DIAG: H1 discriminator. Log only the lock-holding case
+	 * (caller already had IRQs off — e.g. __send_to_port under hp->lock +
+	 * outvq_lock). Site 0x70 = park, data = deadline low32; 0x71 = resumed,
+	 * data = parked ns low32. A stall whose LAST event on PID 1's token is
+	 * 0x70 with no 0x71 proves the host lost the reason-5 self-resume. */
+	{
+		int z1_held = arch_irqs_disabled_flags(flags);
+		u64 z1_t0 = wasm_kernel_get_now_nsec();
+		u64 z1_deadline = z1_t0 + 10 * 1000 * 1000;
+		if (z1_held)
+			z1_llog(5, 3, 0x70, kwa_task_token(get_current_task()),
+				(u32)z1_deadline);
+		// K5: bounded self-resume yield; the authority event loop breathes and
+		// resumes this same task after the deadline.
+		kwa_context_suspend(&ctx, KWA_YIELD_RELAX, z1_deadline,
+				    kwa_task_token(get_current_task()));
+		if (z1_held)
+			z1_llog(5, 3, 0x71, kwa_task_token(get_current_task()),
+				(u32)(wasm_kernel_get_now_nsec() - z1_t0));
+	}
 	local_irq_restore(flags);
 }
 

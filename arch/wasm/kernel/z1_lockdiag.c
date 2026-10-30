@@ -21,7 +21,9 @@
 #include <asm/globals.h>
 #include <asm/wasm_imports.h>
 
-#define Z1_LD_EVENTS 256
+/* Z1-G03-DIAG: 256 → 2048 (48 KiB static). cpu_relax lock-held probes
+ * (0x70/0x71) fire per spin iteration; 256 wrapped before any stall dump. */
+#define Z1_LD_EVENTS 2048
 #define Z1_LD_WORDS 6
 
 static u32 z1_ld_buf[Z1_LD_EVENTS * Z1_LD_WORDS];
