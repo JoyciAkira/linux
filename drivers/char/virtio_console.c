@@ -486,7 +486,8 @@ static struct port_buffer *get_inbuf(struct port *port)
 		buf->len = min_t(size_t, len, buf->size);
 		buf->offset = 0;
 		port->stats.bytes_received += len;
-		pr_info("Z1b %u\n", (unsigned)buf->len);
+		/* Z1-G03-DIAG: site 0x30 = get_inbuf RX completion; data = buf len. */
+		z1_llog(5, 3, 0x30, kwa_task_token(current), (u32)buf->len);
 	}
 	return buf;
 }
@@ -1151,7 +1152,9 @@ static int put_chars(u32 vtermno, const char *buf, int count)
 
 	data = kmemdup(buf, count, GFP_ATOMIC);
 	if (!data) {
-		pr_info("Z1e\n");
+		/* Z1-G03-DIAG: site 0x50 = put_chars alloc failure; data = count.
+		 * Replaces pr_info("Z1e") which flooded console on OOM. */
+		z1_llog(5, 3, 0x50, kwa_task_token(current), (u32)count);
 		return -ENOMEM;
 	}
 
@@ -1180,7 +1183,9 @@ static int get_chars(u32 vtermno, char *buf, int count)
 	port = find_port_by_vtermno(vtermno);
 
 	if (!port) {
-		pr_info("Z1g NOPORT\n");
+		/* Z1-G03-DIAG: site 0x51 = get_chars no port; data = vtermno.
+		 * Replaces pr_info("Z1g NOPORT"). */
+		z1_llog(5, 3, 0x51, kwa_task_token(current), (u32)vtermno);
 		return -EPIPE;
 	}
 
@@ -1189,7 +1194,9 @@ static int get_chars(u32 vtermno, char *buf, int count)
 
 	{
 		int z1ret = fill_readbuf(port, (__force char __user *)buf, count, false);
-		pr_info("Z1g %d\n", z1ret);
+		/* Z1-G03-DIAG: site 0x52 = get_chars result; data = bytes returned.
+		 * Replaces pr_info("Z1g %d") which fired on every poll cycle. */
+		z1_llog(5, 3, 0x52, kwa_task_token(current), (u32)z1ret);
 		return z1ret;
 	}
 }
@@ -1776,14 +1783,22 @@ static void out_intr(struct virtqueue *vq)
 		return;
 	}
 
+	/* Z1-G03-DIAG: site 0x40 = out_intr entry; data = port id.
+	 * This is the TX-completion interrupt from the host. If this fires
+	 * but hvc_console_tx_wakeup never reaches a blocked writer, the
+	 * lost wakeup is between here and the tty layer. */
+	z1_llog(5, 3, 0x40, kwa_task_token(current), (u32)port->id);
 	wake_up_interruptible(&port->waitqueue);
-	/* Z1-F11-C: TX completions must wake blocked console writers.
-	 * hvc_write/hvc_tty_write return partial when the outbuf fills and
-	 * sleep until hvc_write_wakeup; without this, any write larger than
-	 * the outbuf blocks forever (hush writev hang -> kill-init). Matches
-	 * mainline virtio_console.c out_intr. */
-	if (is_console_port(port) && port->cons.hvc)
+	if (is_console_port(port) && port->cons.hvc) {
+		/* Z1-G03-DIAG: site 0x41 = tx_wakeup issued; data = do_wakeup
+		 * state BEFORE clearing. A stall with 0x40 present but 0x41
+		 * absent means the console port check failed. A stall with
+		 * both present means the wakeup reached tty_wakeup but the
+		 * writer was not actually sleeping on this waitqueue. */
+		z1_llog(5, 3, 0x41, kwa_task_token(current),
+			(u32)port->cons.hvc->do_wakeup);
 		hvc_console_tx_wakeup(port->cons.hvc);
+	}
 }
 
 static void in_intr(struct virtqueue *vq)

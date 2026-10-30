@@ -527,9 +527,10 @@ static int hvc_write(struct tty_struct *tty, const unsigned char *buf, int count
 	struct hvc_struct *hp = tty->driver_data;
 	unsigned long flags;
 	int rsize, written = 0;
-	void z1_llog(u32 type, u32 lock_id, u32 site, u32 token, u32 data);
-	u32 z1_lhold(u32 lock_id, u32 token);
-	pr_info("Z1W %d\n", count);
+	/* Z1-G03-DIAG: bounded ring-buffer probe replaces pr_info (which itself
+	 * perturbs scheduling on the TTY path under investigation). Site 0x10 =
+	 * hvc_write entry; data = requested byte count. */
+	z1_llog(5, 3, 0x10, kwa_task_token(current), (u32)count);
 
 	/* This write was probably executed during a tty close. */
 	if (!hp)
@@ -582,7 +583,10 @@ static int hvc_write(struct tty_struct *tty, const unsigned char *buf, int count
 	if (hp->n_outbuf)
 		hvc_kick();
 
-	pr_info("R5w %d\n", (int)written);
+	/* Z1-G03-DIAG: site 0x11 = hvc_write exit; data = bytes actually written.
+	 * A stall shows repeated 0x10 without matching 0x11, or 0x11 with data=0
+	 * when count>0 (hvc_push returned 0 → do_wakeup set but no TX kick). */
+	z1_llog(5, 3, 0x11, kwa_task_token(current), (u32)written);
 	return written;
 }
 
@@ -756,7 +760,9 @@ static int __hvc_poll(struct hvc_struct *hp, bool may_sleep)
 		tty_insert_flip_char(&hp->port, buf[i], 0);
 	}
 	read_total += n;
-	pr_info("R4 %d %d\n", n, read_total);
+	/* Z1-G03-DIAG: site 0x20 = __hvc_poll RX batch; data = bytes read this
+	 * iteration. Replaces pr_info("R4 %d %d") which flooded the console. */
+	z1_llog(5, 3, 0x20, kwa_task_token(current), (u32)n);
 
 	if (may_sleep) {
 		/* Keep going until the flip is full */
@@ -783,7 +789,8 @@ static int __hvc_poll(struct hvc_struct *hp, bool may_sleep)
  bail:
 	spin_unlock_irqrestore(&hp->lock, flags);
 
-	pr_info("R4T %d\n", read_total);
+	/* Z1-G03-DIAG: site 0x21 = __hvc_poll total; data = cumulative read. */
+	z1_llog(5, 3, 0x21, kwa_task_token(current), (u32)read_total);
 	if (read_total) {
 		/* Activity is occurring, so reset the polling backoff value to
 		   a minimum for performance. */
