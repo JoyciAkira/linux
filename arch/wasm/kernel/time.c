@@ -6,6 +6,7 @@
 #include <linux/interrupt.h>
 #include <linux/irq.h>
 #include <linux/irqdomain.h>
+#include <linux/timekeeping.h>
 #include <asm/globals.h>
 #include <asm/irq.h>
 #include <asm/wasm_imports.h>
@@ -15,6 +16,12 @@
 
 extern unsigned long loops_per_jiffy;
 extern void wasm_set_timer_deadline(u64 deadline_ns);
+
+/* Preserve Core V2's host-epoch clock initialization in source. */
+void read_persistent_clock64(struct timespec64 *ts)
+{
+	*ts = ns_to_timespec64(wasm_kernel_get_now_nsec());
+}
 
 static int timer_irq;
 void calibrate_delay(void)
