@@ -1980,6 +1980,8 @@ static int do_execveat_common(int fd, struct filename *filename,
 	}
 
 	retval = bprm_execve(bprm, fd, filename, flags);
+	if (!retval && (bprm->file->f_mode & FMODE_EXEC_BOUND))
+		bprm->file = NULL; /* __fput releases deny_write_access */
 out_free:
 	free_bprm(bprm);
 
