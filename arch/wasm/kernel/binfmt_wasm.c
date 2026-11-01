@@ -56,7 +56,7 @@ static int copy_args(struct linux_binprm *bprm)
 	args->argv = (char **)(args->data);
 	for (int i = 0; i < bprm->argc; i++) {
 		len = strnlen(data, MAX_ARG_STRLEN);
-		if (len == MAX_ARG_STRLEN && data[len] != '\0') {
+		if (len == MAX_ARG_STRLEN) {
 			ret = -EINVAL;
 			goto err;
 		}
@@ -68,7 +68,7 @@ static int copy_args(struct linux_binprm *bprm)
 	args->envp = args->argv + bprm->argc + 1;
 	for (int i = 0; i < bprm->envc; i++) {
 		len = strnlen(data, MAX_ARG_STRLEN);
-		if (len == MAX_ARG_STRLEN && data[len] != '\0') {
+		if (len == MAX_ARG_STRLEN) {
 			ret = -EINVAL;
 			goto err;
 		}
