@@ -486,7 +486,7 @@ static struct port_buffer *get_inbuf(struct port *port)
 		buf->len = min_t(size_t, len, buf->size);
 		buf->offset = 0;
 		port->stats.bytes_received += len;
-		pr_info("Z1b %u\n", (unsigned)buf->len);
+		pr_debug("Z1b %u\n", (unsigned)buf->len);
 	}
 	return buf;
 }
@@ -1189,7 +1189,7 @@ static int get_chars(u32 vtermno, char *buf, int count)
 
 	{
 		int z1ret = fill_readbuf(port, (__force char __user *)buf, count, false);
-		pr_info("Z1g %d\n", z1ret);
+		pr_debug("Z1g %d\n", z1ret);
 		return z1ret;
 	}
 }
@@ -1797,7 +1797,7 @@ static void in_intr(struct virtqueue *vq)
 		flush_bufs(vq, false);
 		return;
 	}
-	pr_info("Z1i c=%d g=%d\n", is_console_port(port),
+	pr_debug("Z1i c=%d g=%d\n", is_console_port(port),
 		port->guest_connected);
 
 	spin_lock_irqsave(&port->inbuf_lock, flags);
@@ -1834,7 +1834,7 @@ static void in_intr(struct virtqueue *vq)
 
 	if (is_console_port(port)) {
 		int polled = hvc_poll(port->cons.hvc);
-		pr_info("Z1p %d\n", polled);
+		pr_debug("Z1p %d\n", polled);
 		if (polled)
 			hvc_kick();
 	}

@@ -529,7 +529,7 @@ static int hvc_write(struct tty_struct *tty, const unsigned char *buf, int count
 	int rsize, written = 0;
 	void z1_llog(u32 type, u32 lock_id, u32 site, u32 token, u32 data);
 	u32 z1_lhold(u32 lock_id, u32 token);
-	pr_info("Z1W %d\n", count);
+	pr_debug("Z1W %d\n", count);
 
 	/* This write was probably executed during a tty close. */
 	if (!hp)
@@ -582,7 +582,7 @@ static int hvc_write(struct tty_struct *tty, const unsigned char *buf, int count
 	if (hp->n_outbuf)
 		hvc_kick();
 
-	pr_info("R5w %d\n", (int)written);
+	pr_debug("R5w %d\n", (int)written);
 	return written;
 }
 
@@ -756,7 +756,7 @@ static int __hvc_poll(struct hvc_struct *hp, bool may_sleep)
 		tty_insert_flip_char(&hp->port, buf[i], 0);
 	}
 	read_total += n;
-	pr_info("R4 %d %d\n", n, read_total);
+	pr_debug("R4 %d %d\n", n, read_total);
 
 	if (may_sleep) {
 		/* Keep going until the flip is full */
@@ -783,7 +783,7 @@ static int __hvc_poll(struct hvc_struct *hp, bool may_sleep)
  bail:
 	spin_unlock_irqrestore(&hp->lock, flags);
 
-	pr_info("R4T %d\n", read_total);
+	pr_debug("R4T %d\n", read_total);
 	if (read_total) {
 		/* Activity is occurring, so reset the polling backoff value to
 		   a minimum for performance. */

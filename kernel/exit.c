@@ -211,7 +211,7 @@ static void __exit_signal(struct task_struct *tsk)
 	tsk->sighand = NULL;
 	spin_unlock(&sighand->siglock);
 
-	pr_err("G12-DIAG: __exit_signal pid=%d tgid=%d group_dead=%d sighand=%px count=%d\n",
+	pr_debug("G12-DIAG: __exit_signal pid=%d tgid=%d group_dead=%d sighand=%px count=%d\n",
 	       tsk->pid, tsk->tgid, group_dead, sighand,
 	       refcount_read(&sighand->count));
 	__cleanup_sighand(sighand);
@@ -249,7 +249,7 @@ void release_task(struct task_struct *p)
 	struct pid *thread_pid;
 	int zap_leader;
 
-	pr_err("G12-DIAG: release_task entry pid=%d tgid=%d exit_state=%x use_count=%d sighand=%px\n",
+	pr_debug("G12-DIAG: release_task entry pid=%d tgid=%d exit_state=%x use_count=%d sighand=%px\n",
 	       p->pid, p->tgid, p->exit_state, refcount_read(&p->usage), p->sighand);
 	/* G12 fix: task already fully reaped (sighand NULL) - do not run the
 	 * teardown a second time; that underflows the freed sighand. */
@@ -850,7 +850,7 @@ void z1_llog(u32 type, u32 lock_id, u32 site, u32 token, u32 data);
 void __noreturn do_exit(long code)
 {
 	z1_llog(9, 0, 12, kwa_task_token(current), (u32)(code & 0xffffffffu));
-	pr_err("G12-DIAG: do_exit entry pid=%d tgid=%d code=%lx exit_state=%x comm=%s\n",
+	pr_debug("G12-DIAG: do_exit entry pid=%d tgid=%d code=%lx exit_state=%x comm=%s\n",
 	       current->pid, current->tgid, code, current->exit_state, current->comm);
 
 	/* G12 fix: this worker already exited its task (exit_state set, sighand
@@ -960,7 +960,7 @@ void __noreturn do_exit(long code)
 
 	exit_tasks_rcu_start();
 	exit_notify(tsk, group_dead);
-	pr_err("G12-DIAG: post-exit_notify pid=%d state=%x\n", tsk->pid, tsk->exit_state);
+	pr_debug("G12-DIAG: post-exit_notify pid=%d state=%x\n", tsk->pid, tsk->exit_state);
 	proc_exit_connector(tsk);
 	mpol_put_task_policy(tsk);
 #ifdef CONFIG_FUTEX
@@ -1654,7 +1654,7 @@ static int do_wait_pid(struct wait_opts *wo)
 static long do_wait(struct wait_opts *wo)
 {
 	if (current->pid == 1)
-		pr_err("G12-DIAG: do_wait entry pid=1\n");
+		pr_debug("G12-DIAG: do_wait entry pid=1\n");
 	int retval;
 
 	trace_sched_process_wait(wo->wo_pid);
@@ -1705,10 +1705,10 @@ notask:
 		retval = -ERESTARTSYS;
 		if (!signal_pending(current)) {
 	if (current->pid == 1)
-		pr_err("G12-DIAG: do_wait sleep pid=1\n");
+		pr_debug("G12-DIAG: do_wait sleep pid=1\n");
 			schedule();
 	if (current->pid == 1)
-		pr_err("G12-DIAG: do_wait woke pid=1\n");
+		pr_debug("G12-DIAG: do_wait woke pid=1\n");
 			goto repeat;
 		}
 	}
@@ -1882,7 +1882,7 @@ SYSCALL_DEFINE4(wait4, pid_t, upid, int __user *, stat_addr,
 		int, options, struct rusage __user *, ru)
 {
 	if (current->pid == 1)
-		pr_err("G12-DIAG: sys_wait4 entry pid=1 upid=%d options=%x\n",
+		pr_debug("G12-DIAG: sys_wait4 entry pid=1 upid=%d options=%x\n",
 		       upid, options);
 	struct rusage r;
 	long err = kernel_wait4(upid, stat_addr, options, ru ? &r : NULL);
